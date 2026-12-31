@@ -10,6 +10,7 @@ TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip().strip("\"'")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip().strip("\"'")
 MODEL_ID = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 MAX_INPUT_CHARS = 8000
+MAX_BODY_BYTES = 1024 * 1024  # Telegram text updates are far smaller than this
 
 COMMON = (
     "Preserve the user's exact intent, names, numbers, and constraints. "
@@ -167,16 +168,23 @@ class handler(BaseHTTPRequestHandler):
         self._reply(200, {
             "ok": True,
             "service": "telegram-prompt-bot",
-            "configured": bool(TELEGRAM_TOKEN and GEMINI_KEY),
+            "configured": bool(TELEGRAM_TOKEN and GEMINI_KEY
+                               and os.environ.get("WEBHOOK_SECRET")),
         })
 
     def do_POST(self):
         secret = os.environ.get("WEBHOOK_SECRET", "")
         given = self.headers.get("X-Telegram-Bot-Api-Secret-Token") or ""
-        if secret and not hmac.compare_digest(given, secret):
+        if not secret or not hmac.compare_digest(given, secret):
             self._reply(403, {"ok": False})
             return
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0 or length > MAX_BODY_BYTES:
+            self._reply(413, {"ok": False})
+            return
         try:
             update = json.loads(self.rfile.read(length) or b"{}")
             handle_update(update)
